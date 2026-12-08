@@ -321,6 +321,13 @@
         <button class="auth-link" type="button" id="link-voltar1">Voltar para o login</button>
         <div class="auth-msg" id="confirme-msg"></div>
       </div>
+      <!-- E-mail confirmado (depois de tocar no link do e-mail de cadastro) -->
+      <div id="tela-confirmado" class="auth-centro" style="display:none">
+        <div class="grande">✅</div>
+        <h2>E-mail confirmado!</h2>
+        <p>Sua conta no Avisa Aí está ativa. Agora é só entrar com seu e-mail e senha.</p>
+        <button class="btn btn-ok" type="button" id="btn-ir-login">Ir para o login</button>
+      </div>
       <!-- Esqueci a senha -->
       <form id="tela-esqueci" novalidate style="display:none">
         <h2 style="margin:0 0 4px;font-size:20px">Recuperar senha</h2>
@@ -789,8 +796,12 @@ async function buscarSugestoes(q) {
 }
 
 // ---------- Login / cadastro ----------
+// Link de confirmação de cadastro: o Supabase já confirmou o e-mail ao abrir o link.
+// Não entramos automaticamente: mostramos "E-mail confirmado" e a pessoa faz o login normal.
+let cadastroConfirmado = /type=signup/.test(location.hash) && !/error/.test(location.hash);
+if (cadastroConfirmado) history.replaceState(null, "", SITE_URL);
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON, {
-  auth: { flowType: "implicit", persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+  auth: { flowType: "implicit", persistSession: true, autoRefreshToken: true, detectSessionInUrl: !cadastroConfirmado }
 });
 let usuario = null, appIniciado = false;
 
@@ -809,7 +820,7 @@ const msg = (id, texto, tipo = "erro") => { const el = $(id); el.className = "au
 const emailValido = e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 function telaAuth(qual) {
-  ["tela-acesso", "tela-confirme", "tela-esqueci", "tela-nova-senha"].forEach(id => $(id).style.display = id === qual ? "" : "none");
+  ["tela-acesso", "tela-confirme", "tela-confirmado", "tela-esqueci", "tela-nova-senha"].forEach(id => $(id).style.display = id === qual ? "" : "none");
 }
 function aba(qual) {
   $("aba-entrar").classList.toggle("ativa", qual === "entrar");
@@ -821,9 +832,11 @@ function aba(qual) {
 function mostrarAuth(aviso) {
   $("auth").classList.add("aberto");
   $("menu-conta").classList.remove("aberto");
+  if (cadastroConfirmado) { telaAuth("tela-confirmado"); return; }
   telaAuth("tela-acesso");
   if (aviso) msg("auth-msg", aviso);
 }
+$("btn-ir-login").addEventListener("click", () => { cadastroConfirmado = false; telaAuth("tela-acesso"); aba("entrar"); });
 $("aba-entrar").addEventListener("click", () => aba("entrar"));
 $("aba-criar").addEventListener("click", () => aba("criar"));
 $("link-esqueci").addEventListener("click", () => { $("r-email").value = $("e-email").value; msg("esqueci-msg", ""); telaAuth("tela-esqueci"); });
@@ -944,10 +957,7 @@ sb.auth.onAuthStateChange((evento, sessao) => {
   if (evento === "PASSWORD_RECOVERY") { recuperando = true; }
   if (recuperando && usuario) { $("auth").classList.add("aberto"); msg("nova-msg", ""); telaAuth("tela-nova-senha"); return; }
   if (usuario) {
-    if (/access_token|type=signup/.test(location.hash)) {
-      history.replaceState(null, "", SITE_URL);
-      if (evento === "SIGNED_IN") toast("E-mail confirmado! Bem-vindo(a) ao Avisa Aí.");
-    }
+    if (/access_token/.test(location.hash)) history.replaceState(null, "", SITE_URL);
     entrarNoApp();
   } else if (evento !== "TOKEN_REFRESHED") {
     appIniciado = false;

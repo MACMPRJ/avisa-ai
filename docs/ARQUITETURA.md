@@ -428,6 +428,8 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 | 04/12/2026 | Cidade pelo GPS (20 mais próximas), salva na conta; coleta ao abrir e no Atualizar; tipos de aviso por usuário. |
 | 04/12/2026 | Servidor e dados migrados do Google (conta pessoal) para o Supabase; Waze passa a trazer todos os tipos. |
 | 04/12/2026 | Fonte de dados avaliada: mantido o Waze via Apify enquanto o app for um piloto privado (ver seção 17). |
+| 04/12/2026 | Botão **📲 Instalar app** no menu da conta (service worker `site/sw.js`, sem cache). |
+| 08/12/2026 | Link de confirmação do e-mail agora abre a tela **“E-mail confirmado!”** com o botão *Ir para o login* (não entra mais sozinho no app). |
 
 ---
 

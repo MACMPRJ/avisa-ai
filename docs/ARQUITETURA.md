@@ -457,7 +457,7 @@ Nada do app depende mais da conta pessoal do Google.
 
 ### Sistema antigo (Google, conta pessoal)
 
-Apagado em 08/12/2026: projeto do Apps Script “Avisa Aí - servidor”, formulário “Alertas Itu - reports” e planilha “Alertas Itu - reports (respostas)” foram para a lixeira do Drive da conta pessoal (recuperáveis por 30 dias). Opcional: apagar o segredo antigo `USUARIOS_CSV_URL` em GitHub → Settings → Secrets and variables → Actions.
+Apagado em 08/12/2026: projeto do Apps Script “Avisa Aí - servidor”, formulário “Alertas Itu - reports” e planilha “Alertas Itu - reports (respostas)” foram para a lixeira do Drive da conta pessoal (recuperáveis por 30 dias). Os segredos antigos do GitHub (`USUARIOS_CSV_URL` e `APIFY_TOKEN`) também foram apagados; o repositório não guarda mais nenhum segredo.
 
 ---
 

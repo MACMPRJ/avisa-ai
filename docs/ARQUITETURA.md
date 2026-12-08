@@ -422,15 +422,13 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 
 | Data | Decisão |
 |---|---|
-| 03/12/2026 | Piloto "WZAlert" com Apps Script + Google Sheets; Waze via Apify (plano grátis, coleta manual). |
 | 04/12/2026 | Apify Starter: coleta disparada pelo próprio app. |
 | 04/12/2026 | Nome **Avisa Aí**, logo, endereço `/avisa-ai`. Login por e-mail no Supabase com confirmação; e-mails pelo Gmail do app. |
 | 04/12/2026 | Cidade pelo GPS (20 mais próximas), salva na conta; coleta ao abrir e no Atualizar; tipos de aviso por usuário. |
-| 04/12/2026 | Servidor e dados migrados do Google (conta pessoal) para o Supabase; Waze passa a trazer todos os tipos. |
+| 04/12/2026 | Servidor e dados no Supabase (Edge Function `api` + banco Postgres); Waze passa a trazer todos os tipos. |
 | 04/12/2026 | Fonte de dados avaliada: mantido o Waze via Apify enquanto o app for um piloto privado (ver seção 17). |
 | 04/12/2026 | Botão **📲 Instalar app** no menu da conta (service worker `site/sw.js`, sem cache). |
 | 08/12/2026 | Link de confirmação do e-mail agora abre a tela **“E-mail confirmado!”** com o botão *Ir para o login* (não entra mais sozinho no app). |
-| 08/12/2026 | Sistema antigo (Apps Script, planilha e formulário) apagado da conta pessoal do Google. Nada do app depende mais dela. |
 
 ---
 
@@ -446,18 +444,12 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 | Banco (tabelas, limpeza automática a cada hora) | Funcionando |
 | Documentação e código do servidor no GitHub | Atualizados |
 
-Nada do app depende mais da conta pessoal do Google.
-
 ### Ideias anotadas (ainda não feitas)
 
 | Ideia | Detalhe |
 |---|---|
 | Evitar reports duplicados | Ao reportar, verificar se já existe um report ativo do **mesmo tipo num raio de ~100 m**. Se existir, avisar "Já reportaram isso aqui" (com opção de confirmar o report existente em vez de criar outro). |
 | Compartilhar o app com amigos | Botão (ex.: no menu da conta) que abre o compartilhamento do celular (WhatsApp etc.) com uma mensagem e o link do app. |
-
-### Sistema antigo (Google, conta pessoal)
-
-Apagado em 08/12/2026: projeto do Apps Script “Avisa Aí - servidor”, formulário “Alertas Itu - reports” e planilha “Alertas Itu - reports (respostas)” foram para a lixeira do Drive da conta pessoal (recuperáveis por 30 dias). Os segredos antigos do GitHub (`USUARIOS_CSV_URL` e `APIFY_TOKEN`) também foram apagados; o repositório não guarda mais nenhum segredo.
 
 ---
 

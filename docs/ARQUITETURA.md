@@ -430,6 +430,7 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 | 04/12/2026 | Fonte de dados avaliada: mantido o Waze via Apify enquanto o app for um piloto privado (ver seção 17). |
 | 04/12/2026 | Botão **📲 Instalar app** no menu da conta (service worker `site/sw.js`, sem cache). |
 | 08/12/2026 | Link de confirmação do e-mail agora abre a tela **“E-mail confirmado!”** com o botão *Ir para o login* (não entra mais sozinho no app). |
+| 08/12/2026 | Sistema antigo (Apps Script, planilha e formulário) apagado da conta pessoal do Google. Nada do app depende mais dela. |
 
 ---
 
@@ -454,18 +455,9 @@ Nada do app depende mais da conta pessoal do Google.
 | Evitar reports duplicados | Ao reportar, verificar se já existe um report ativo do **mesmo tipo num raio de ~100 m**. Se existir, avisar "Já reportaram isso aqui" (com opção de confirmar o report existente em vez de criar outro). |
 | Compartilhar o app com amigos | Botão (ex.: no menu da conta) que abre o compartilhamento do celular (WhatsApp etc.) com uma mensagem e o link do app. |
 
-### Pendente: apagar o sistema antigo da conta pessoal do Google
+### Sistema antigo (Google, conta pessoal)
 
-O piloto antigo (WZAlert) ainda existe na conta pessoal, **desligado do app** (não é mais usado por nada). Falta apagar:
-
-| O quê | Onde | Como |
-|---|---|---|
-| Projeto do Apps Script (servidor antigo) | https://script.google.com (logado na conta pessoal) | ⋮ ao lado do projeto → **Remover** |
-| Planilha dos reports antigos | https://drive.google.com | Botão direito → **Mover para a lixeira** |
-| Formulário antigo (já fechado) | https://drive.google.com | Botão direito → **Mover para a lixeira** |
-| Segredo antigo `USUARIOS_CSV_URL` (opcional) | GitHub → avisa-ai → Settings → Secrets and variables → Actions | Excluir |
-
-Depois de apagar, registrar a data no histórico (seção 15).
+Apagado em 08/12/2026: projeto do Apps Script “Avisa Aí - servidor”, formulário “Alertas Itu - reports” e planilha “Alertas Itu - reports (respostas)” foram para a lixeira do Drive da conta pessoal (recuperáveis por 30 dias). Opcional: apagar o segredo antigo `USUARIOS_CSV_URL` em GitHub → Settings → Secrets and variables → Actions.
 
 ---
 

@@ -29,8 +29,11 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 // ---------------------------------------------------------------- Ajustes
 const LIMITE_COLETAS_DIA = 40;   // coletas do Waze por dia, todas as cidades somadas
 const LIMITE_REPORTS_DIA = 30;   // reports por usuário por dia
-const MEIA_ALTURA = 0.07;        // tamanho da área coletada em volta do centro da cidade (graus)
+const MEIA_ALTURA = 0.07;        // área usada só se o limite oficial da cidade não puder ser lido (graus)
 const MEIA_LARGURA = 0.08;
+const MARGEM_LIMITE = 0.01;      // folga em volta do limite da cidade ao pedir a área ao Waze (graus, ~1 km)
+const MAX_MEIA_AREA = 0.25;      // teto da área para cidades enormes (graus a partir do centro)
+const ENDERECOS_POR_VEZ = 6;     // consultas de endereço em paralelo (em segundo plano)
 const NIVEL_MIN_TRANSITO = 3;    // lentidão mínima (1 a 5) para aparecer como Trânsito
 const COLETA_MAX_MS = 8 * 60_000; // depois disso uma coleta parada é abandonada
 
@@ -43,6 +46,7 @@ const VALIDADE_HORAS: Record<string, number> = {
 const APIFY_ATOR = "https://api.apify.com/v2/acts/sian.agency~waze-traffic-scraper";
 const APIFY_API = "https://api.apify.com/v2";
 const PHOTON = "https://photon.komoot.io";
+const IBGE = "https://servicodados.ibge.gov.br/api";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -178,6 +182,13 @@ async function obterWaze(p: Record<string, unknown>) {
   // 3) Coleta nova (uma por cidade por vez, com teto diário).
   const lat = Number(p.lat), lon = Number(p.lon);
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return resposta("falhou", { erro: "Cidade sem coordenadas." });
+  // Área pedida ao Waze: o retângulo que cobre o limite oficial da cidade (IBGE), com uma folga.
+  // Sem o limite, usa um retângulo fixo em volta do centro.
+  const lim = await limiteCidade(cidade);
+  const caixa = lim
+    ? { s: Math.max(lim.bbox[1] - MARGEM_LIMITE, lat - MAX_MEIA_AREA), w: Math.max(lim.bbox[0] - MARGEM_LIMITE, lon - MAX_MEIA_AREA),
+        n: Math.min(lim.bbox[3] + MARGEM_LIMITE, lat + MAX_MEIA_AREA), e: Math.min(lim.bbox[2] + MARGEM_LIMITE, lon + MAX_MEIA_AREA) }
+    : { s: lat - MEIA_ALTURA, w: lon - MEIA_LARGURA, n: lat + MEIA_ALTURA, e: lon + MEIA_LARGURA };
   const { data: reservou } = await db.rpc("reservar_coleta", { p_cidade: cidade });
   if (!reservou) return resposta("coletando");
   const liberar = () => db.from("waze_cidades").update({ coleta_run_id: null, coleta_iniciada_em: null }).eq("cidade", cidade);
@@ -187,9 +198,9 @@ async function obterWaze(p: Record<string, unknown>) {
 
   const entrada = {
     operation: "alertsAndJams",
-    bottomLeft: `${(lat - MEIA_ALTURA).toFixed(4)},${(lon - MEIA_LARGURA).toFixed(4)}`,
-    topRight: `${(lat + MEIA_ALTURA).toFixed(4)},${(lon + MEIA_LARGURA).toFixed(4)}`,
-    maxAlerts: 100, maxJams: 40,
+    bottomLeft: `${caixa.s.toFixed(4)},${caixa.w.toFixed(4)}`,
+    topRight: `${caixa.n.toFixed(4)},${caixa.e.toFixed(4)}`,
+    maxAlerts: 150, maxJams: 50,
     alertTypes: "POLICE,JAM,ACCIDENT,HAZARD,ROAD_CLOSED,CONSTRUCTION",
   };
   const rs = await fetch(`${APIFY_ATOR}/runs`, {
@@ -209,13 +220,64 @@ async function concluirColeta(cidade: string, run: Record<string, unknown>, apif
     return { status: "falhou", erro: "Não consegui ler o resultado da coleta.", itens: [] };
   }
   const linhas = await ri.json() as Item[];
-  const itens = await processarLinhas(linhas);
+  const lim = await limiteCidade(cidade);
+  const { itens, pendentes } = await processarLinhas(linhas, lim);
   const quando = String(run.finishedAt ?? agoraIso);
   await db.from("waze_cidades").update({
     itens, coletado_em: quando, ultimo_run_id: run.id, coleta_run_id: null, coleta_iniciada_em: null,
     atualizado_em: agoraIso,
   }).eq("cidade", cidade);
-  return { status: "ok", cidade, itens, coletado_em: quando, gerado_em: agoraIso, nova: true };
+  // Os avisos já saem agora, com o nome da rua do Waze. Número e bairro que ainda não estavam
+  // no cache são buscados em segundo plano e gravados por cima desta mesma coleta.
+  if (pendentes.length) segundoPlano(completarEnderecos(cidade, String(run.id), pendentes));
+  return { status: "ok", cidade, itens, coletado_em: quando, gerado_em: agoraIso, nova: true,
+           enderecos_pendentes: pendentes.length };
+}
+
+// Mantém a função viva depois da resposta (Supabase Edge Runtime) até a tarefa terminar.
+function segundoPlano(tarefa: Promise<unknown>) {
+  const rt = (globalThis as unknown as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime;
+  const t = tarefa.catch((e) => console.error("segundo plano:", e));
+  if (rt?.waitUntil) rt.waitUntil(t);
+}
+
+// Busca no Photon os endereços que faltaram e atualiza os avisos guardados da cidade.
+async function completarEnderecos(cidade: string, runId: string, pendentes: Pendente[]) {
+  const achados = new Map<number, EnderecoInfo>();
+  let i = 0;
+  await Promise.all(Array.from({ length: ENDERECOS_POR_VEZ }, async () => {
+    while (i < pendentes.length) {
+      const p = pendentes[i++];
+      const info = await consultarPhoton(p.lat, p.lon);
+      if (info) achados.set(p.indice, info);
+    }
+  }));
+  if (!achados.size) return;
+  // grava no cache: ponto exato (rua + número) e "quadra" (~100 m, para o bairro)
+  const agoraIso = new Date().toISOString();
+  const linhasCache: { chave: string; dados: unknown; criado_em: string }[] = [];
+  for (const p of pendentes) {
+    const info = achados.get(p.indice);
+    if (!info) continue;
+    linhasCache.push({ chave: chavePonto(p.lat, p.lon), dados: info, criado_em: agoraIso });
+    if (info.bairro) linhasCache.push({ chave: chaveQuadra(p.lat, p.lon), dados: { bairro: info.bairro }, criado_em: agoraIso });
+  }
+  const unicas = [...new Map(linhasCache.map((l) => [l.chave, l])).values()];
+  if (unicas.length) await db.from("geo_cache").upsert(unicas);
+  // só atualiza se ninguém fez uma coleta mais nova enquanto isso
+  const { data: linha } = await db.from("waze_cidades").select("itens, ultimo_run_id").eq("cidade", cidade).maybeSingle();
+  if (!linha || linha.ultimo_run_id !== runId) return;
+  const itens = (linha.itens ?? []) as Item[];
+  for (const p of pendentes) {
+    const info = achados.get(p.indice);
+    const it = itens[p.indice];
+    if (!info || !it) continue;
+    const e = montarEndereco(info, p.rua);
+    it.endereco = e.texto;
+    if (e.bairro) it.bairro = e.bairro;
+    delete it.endereco_pendente;
+  }
+  await db.from("waze_cidades").update({ itens, atualizado_em: new Date().toISOString() }).eq("cidade", cidade).eq("ultimo_run_id", runId);
 }
 
 // Tipos do Waze -> mesmas categorias dos reports dos usuários
@@ -243,7 +305,9 @@ export function categoriaWaze(tipo: string, sub: string): { cat: string; detalhe
   return null; // comentários soltos e afins
 }
 
-async function processarLinhas(linhas: Item[]): Promise<Item[]> {
+type Pendente = { indice: number; lat: number; lon: number; rua: string };
+
+async function processarLinhas(linhas: Item[], lim: Limite | null): Promise<{ itens: Item[]; pendentes: Pendente[] }> {
   const agora = Date.now();
   const brutos: { base: Item; lat: number; lon: number; rua: string }[] = [];
   for (const it of linhas) {
@@ -272,18 +336,24 @@ async function processarLinhas(linhas: Item[]): Promise<Item[]> {
                     lat, lon, rua: String(it.street ?? "") });
     }
   }
-  // endereço (rua, número e bairro) de cada aviso, 4 consultas por vez
-  const saida: Item[] = new Array(brutos.length);
-  let i = 0;
-  await Promise.all(Array.from({ length: 4 }, async () => {
-    while (i < brutos.length) {
-      const k = i++;
-      const b = brutos[k];
-      const e = await enderecoReverso(b.lat, b.lon, b.rua);
-      saida[k] = { ...b.base, endereco: e.texto, bairro: e.bairro, lat: b.lat, lon: b.lon };
-    }
-  }));
-  return saida;
+  // só o que fica dentro do limite oficial da cidade (tira avisos das cidades vizinhas)
+  const dentro = lim ? brutos.filter((b) => pontoNaCidade(b.lon, b.lat, lim)) : brutos;
+
+  // endereço: usa o que já está no cache (uma consulta só ao banco); o que faltar vai para o segundo plano
+  const chaves = new Set<string>();
+  for (const b of dentro) { chaves.add(chavePonto(b.lat, b.lon)); chaves.add(chaveQuadra(b.lat, b.lon)); }
+  const cache = await cacheLerVarios([...chaves]);
+  const itens: Item[] = [];
+  const pendentes: Pendente[] = [];
+  for (const b of dentro) {
+    const exato = cache.get(chavePonto(b.lat, b.lon)) as EnderecoInfo | undefined;
+    const quadra = cache.get(chaveQuadra(b.lat, b.lon)) as EnderecoInfo | undefined;
+    const e = montarEndereco(exato ?? {}, b.rua);
+    const item: Item = { ...b.base, endereco: e.texto, bairro: e.bairro ?? quadra?.bairro ?? null, lat: b.lat, lon: b.lon };
+    if (!exato) { item.endereco_pendente = true; pendentes.push({ indice: itens.length, lat: b.lat, lon: b.lon, rua: b.rua }); }
+    itens.push(item);
+  }
+  return { itens, pendentes };
 }
 
 function primeiroPonto(it: Item): { lat: number; lon: number } | null {
@@ -310,21 +380,84 @@ async function cacheGravar(chave: string, dados: unknown) {
   await db.from("geo_cache").upsert({ chave, dados, criado_em: new Date().toISOString() });
 }
 
-// Coordenada -> "Rua, número" e bairro
-async function enderecoReverso(lat: number, lon: number, ruaWaze: string) {
-  const chave = `r:${lat.toFixed(4)},${lon.toFixed(4)}`;
-  let info = await cacheLer(chave) as { rua?: string; numero?: string; bairro?: string } | null;
-  if (!info) {
-    info = {};
-    try {
-      const r = await fetch(`${PHOTON}/reverse?lat=${lat}&lon=${lon}&limit=1`, { headers: { "User-Agent": "avisa-ai/1.0" } });
-      const f = r.ok ? (await r.json()).features?.[0]?.properties : null;
-      if (f) info = { rua: f.street ?? (f.type === "street" ? f.name : undefined), numero: f.housenumber, bairro: f.district ?? f.locality };
-      await cacheGravar(chave, info);
-    } catch (_) { /* sem endereço: usa o nome da rua do próprio Waze */ }
+// Vários itens do cache de uma vez (em lotes, para não estourar o tamanho do pedido)
+async function cacheLerVarios(chaves: string[]): Promise<Map<string, unknown>> {
+  const mapa = new Map<string, unknown>();
+  for (let i = 0; i < chaves.length; i += 100) {
+    const { data } = await db.from("geo_cache").select("chave, dados").in("chave", chaves.slice(i, i + 100));
+    for (const l of data ?? []) mapa.set(l.chave, l.dados);
   }
+  return mapa;
+}
+
+// Chaves do cache: ponto exato (~10 m, guarda rua e número) e "quadra" (~100 m, guarda o bairro)
+type EnderecoInfo = { rua?: string; numero?: string; bairro?: string };
+const chavePonto = (lat: number, lon: number) => `r:${lat.toFixed(4)},${lon.toFixed(4)}`;
+const chaveQuadra = (lat: number, lon: number) => `q:${lat.toFixed(3)},${lon.toFixed(3)}`;
+
+// Coordenada -> rua, número e bairro no Photon (null se o serviço falhar)
+async function consultarPhoton(lat: number, lon: number): Promise<EnderecoInfo | null> {
+  try {
+    const r = await fetch(`${PHOTON}/reverse?lat=${lat}&lon=${lon}&limit=1`, { headers: { "User-Agent": "avisa-ai/1.0" } });
+    if (!r.ok) return null;
+    const f = (await r.json()).features?.[0]?.properties;
+    if (!f) return {};
+    return { rua: f.street ?? (f.type === "street" ? f.name : undefined), numero: f.housenumber, bairro: f.district ?? f.locality };
+  } catch (_) {
+    return null;
+  }
+}
+
+// "Rua, número" (o nome da rua do Waze vale quando o Photon não traz)
+function montarEndereco(info: EnderecoInfo, ruaWaze: string) {
   const rua = info.rua || ruaWaze || "Local sem nome";
   return { texto: info.numero ? `${rua}, ${info.numero}` : rua, bairro: info.bairro ?? null };
+}
+
+// ---------------------------------------------------------------- Limite da cidade (IBGE)
+// Contorno oficial do município, usado para (1) pedir ao Waze a área da cidade inteira e
+// (2) tirar avisos que caem em cidades vizinhas. Fica 30 dias no cache (chave "limite:Cidade - UF").
+type Limite = { bbox: [number, number, number, number]; poligonos: number[][][][] };
+const semAcento = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+async function limiteCidade(cidade: string): Promise<Limite | null> {
+  const chave = `limite:${cidade}`;
+  const salvo = await cacheLer(chave) as Limite | null;
+  if (salvo?.bbox) return salvo;
+  const m = cidade.match(/^(.*) - ([A-Z]{2})$/);
+  if (!m) return null;
+  try {
+    const lista = await (await fetch(`${IBGE}/v1/localidades/estados/${m[2]}/municipios`)).json() as { id: number; nome: string }[];
+    const mun = lista.find((x) => semAcento(x.nome) === semAcento(m[1]));
+    if (!mun) return null;
+    const g = await (await fetch(`${IBGE}/v3/malhas/municipios/${mun.id}?formato=application/vnd.geo%2Bjson&qualidade=intermediaria`)).json();
+    const geo = g?.features?.[0]?.geometry;
+    if (!geo) return null;
+    const poligonos: number[][][][] = geo.type === "MultiPolygon" ? geo.coordinates : [geo.coordinates];
+    let w = 180, s = 90, e = -180, n = -90;
+    for (const pol of poligonos) for (const [x, y] of pol[0]) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+    const lim: Limite = { bbox: [w, s, e, n], poligonos };
+    await cacheGravar(chave, lim);
+    return lim;
+  } catch (e) {
+    console.error("limite IBGE:", e);
+    return null;
+  }
+}
+
+// Ponto dentro do município? (raio cruzando as bordas; respeita buracos do polígono)
+function pontoNaCidade(x: number, y: number, lim: Limite): boolean {
+  const [w, s, e, n] = lim.bbox;
+  if (x < w || x > e || y < s || y > n) return false;
+  const dentroAnel = (anel: number[][]) => {
+    let d = false;
+    for (let i = 0, j = anel.length - 1; i < anel.length; j = i++) {
+      const [xi, yi] = anel[i], [xj, yj] = anel[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) d = !d;
+    }
+    return d;
+  };
+  return lim.poligonos.some((pol) => dentroAnel(pol[0]) && !pol.slice(1).some(dentroAnel));
 }
 
 // "Rua X, 123" + cidade -> coordenada e bairro (para reports sem sugestão escolhida)

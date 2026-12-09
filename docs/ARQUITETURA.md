@@ -71,6 +71,7 @@ Regras de funcionamento combinadas:
 | E-mail remetente do app | Gmail **avisaai.app@gmail.com** (SMTP com senha de app) | https://mail.google.com | Conta Google do app |
 | Endereços (rua/bairro) | Photon / OpenStreetMap | https://photon.komoot.io | Serviço público, sem conta |
 | Lista de cidades | Base IBGE com coordenadas (kelvins/municipios-brasileiros) | https://github.com/kelvins/municipios-brasileiros | Pública |
+| Limite oficial de cada cidade | API do IBGE (localidades + malhas) | https://servicodados.ibge.gov.br/api/docs | Pública, sem conta |
 | Biblioteca de login na página | supabase-js v2 (CDN jsDelivr) | https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2 | Pública |
 
 **Identificadores úteis**
@@ -112,6 +113,7 @@ flowchart LR
   AP["Apify<br/>ator Waze"]
   WZ["Waze"]
   PH["Photon /<br/>OpenStreetMap"]
+  IB["IBGE<br/>limite da cidade"]
   MUN["Lista de cidades<br/>site/cidades.txt"]
 
   R -- push em site/ --> A --> GP
@@ -125,6 +127,7 @@ flowchart LR
   CRON --> DB
   FN -- "inicia/consulta coleta" --> AP --> WZ
   FN -- "rua e bairro" --> PH
+  FN -- contorno do município --> IB
   P -- "sugestões de endereço" --> PH
 ```
 
@@ -166,7 +169,8 @@ sequenceDiagram
   F-->>P: lista
   P->>F: acao=waze, coletar=true (cidade, lat, lon)
   F->>D: reservar_coleta(cidade) + usar_cota("coletas", 40)
-  F->>AP: inicia run (área ao redor da cidade)
+  F->>F: limite da cidade (IBGE, com cache)
+  F->>AP: inicia run (retângulo que cobre a cidade inteira)
   F-->>P: status "coletando" (mostra a última coleta, acinzentada)
   loop a cada 4 s
     P->>F: acao=waze (sem coletar)
@@ -174,12 +178,18 @@ sequenceDiagram
     F-->>P: "coletando" ou resultado
   end
   F->>AP: baixa os avisos
-  F->>F: categoriza + busca rua/bairro (Photon, com cache)
+  F->>F: categoriza + tira o que está fora da cidade + endereços do cache
   F->>D: grava em waze_cidades
-  F-->>P: status "ok" + avisos → blocos liberados
+  F-->>P: status "ok" + avisos (rua do Waze) → blocos liberados
+  F->>F: em segundo plano: número e bairro que faltaram (Photon)
+  F->>D: atualiza os avisos da mesma coleta
+  loop a cada 6 s (até 8 vezes)
+    P->>F: acao=waze (sem coletar)
+    F-->>P: avisos com número e bairro
+  end
 ```
 
-Uma coleta leva em torno de **10–20 s**. Se duas pessoas pedirem a mesma cidade ao mesmo tempo, a segunda aproveita a coleta da primeira (só uma por cidade por vez).
+Uma coleta do Apify leva em torno de **10–30 s** (às vezes até ~1 min). Os avisos aparecem assim que ela termina, com o nome da rua; número e bairro chegam alguns segundos depois. Se duas pessoas pedirem a mesma cidade ao mesmo tempo, a segunda aproveita a coleta da primeira (só uma por cidade por vez).
 
 ### 4.3 Enviar um report
 
@@ -249,11 +259,15 @@ Código: `supabase/functions/api/index.ts` (Deno/TypeScript). Configuração: **
 |---|---|---|
 | `reports` | `{ cidade }` | `{ gerado_em, itens: [...] }` — reports ativos. |
 | `report` | `{ tipo, endereco, obs, cidade, bairro?, lat?, lon? }` | `{ ok: true }` ou `{ ok: false, erro }`. |
-| `waze` | `{ cidade, coletar?, lat?, lon? }` | `{ status: "ok" \| "coletando" \| "falhou", itens, coletado_em, erro?, nova? }` |
+| `waze` | `{ cidade, coletar?, lat?, lon? }` | `{ status: "ok" \| "coletando" \| "falhou", itens, coletado_em, erro?, nova?, enderecos_pendentes? }` — avisos ainda sem número/bairro vêm com `endereco_pendente: true`. |
 
 Sem login válido (ou e-mail não confirmado) a resposta é `{ erro_auth: true }`.
 
-**Ajustes no topo do arquivo:** `LIMITE_COLETAS_DIA` (40), `LIMITE_REPORTS_DIA` (30), `MEIA_ALTURA`/`MEIA_LARGURA` (área coletada ≈ 15 × 16 km), `NIVEL_MIN_TRANSITO` (3 de 5), `VALIDADE_HORAS`.
+**Ajustes no topo do arquivo:** `LIMITE_COLETAS_DIA` (40), `LIMITE_REPORTS_DIA` (30), `MARGEM_LIMITE` (folga em volta da cidade, ~1 km), `MAX_MEIA_AREA` (teto da área para cidades enormes), `MEIA_ALTURA`/`MEIA_LARGURA` (área usada só se o IBGE falhar), `ENDERECOS_POR_VEZ` (6), `NIVEL_MIN_TRANSITO` (3 de 5), `VALIDADE_HORAS`.
+
+**Só avisos da cidade escolhida:** a função baixa uma vez o contorno oficial do município na API do IBGE (guardado 30 dias em `geo_cache`, chave `limite:Cidade - UF`). Esse contorno define a área pedida ao Waze (a cidade inteira) e serve de filtro: avisos fora dele, como os de uma cidade vizinha, são descartados. Avisos numa rodovia de divisa aparecem na cidade onde está o ponto exato.
+
+**Endereços rápidos:** os avisos são devolvidos assim que o Apify termina, usando o que já está no cache e, no resto, o nome da rua do próprio Waze. O que faltou é buscado no Photon em segundo plano (`EdgeRuntime.waitUntil`, 6 por vez) e gravado por cima da mesma coleta; a página busca de novo a cada 6 s até completar.
 
 **Categorias dos avisos do Waze** (`categoriaWaze`):
 
@@ -320,7 +334,7 @@ erDiagram
 | `reports` | Reports dos usuários. |
 | `waze_cidades` | Última coleta do Waze por cidade + coleta em andamento (trava). |
 | `uso_diario` | Contadores diários: `coletas` e `reports:<usuário>`. |
-| `geo_cache` | Endereços já consultados no Photon. |
+| `geo_cache` | Cache de 30 dias: `r:lat,lon` (ponto exato → rua e número), `q:lat,lon` (quadra de ~100 m → bairro), `g:endereço` (endereço → coordenada) e `limite:Cidade - UF` (contorno do município, IBGE). |
 | `usar_cota(chave, limite)` | Soma 1 no contador do dia se couber no limite (atômico). |
 | `reservar_coleta(cidade)` | Garante uma coleta por cidade por vez. |
 | `limpar_antigos()` | Apaga reports > 48 h, contadores > 2 dias, cache > 30 dias. |
@@ -348,9 +362,9 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 ## 10. Coleta do Waze (Apify)
 
 - Ator: `sian.agency~waze-traffic-scraper`, operação `alertsAndJams`.
-- Área: retângulo de ±0,07° de latitude e ±0,08° de longitude em volta do centro da cidade.
-- Tipos pedidos: `POLICE, JAM, ACCIDENT, HAZARD, ROAD_CLOSED, CONSTRUCTION`; até 100 alertas e 40 engarrafamentos por coleta.
-- Plano: **Starter** (US$ 19/mês, que voltam como crédito de uso). Cada coleta custou ~US$ 0,04 nos testes.
+- Área: retângulo que cobre o contorno oficial da cidade (IBGE) com ~1 km de folga; depois, só ficam os avisos dentro da cidade.
+- Tipos pedidos: `POLICE, JAM, ACCIDENT, HAZARD, ROAD_CLOSED, CONSTRUCTION`; até 150 alertas e 50 engarrafamentos por coleta.
+- Plano: **Starter** (US$ 19/mês, que voltam como crédito de uso). Cada coleta custa ~US$ 0,01; cada uma leva de 10 a 30 s.
 - O token do Apify fica em **Supabase → Edge Functions → Secrets → `APIFY_TOKEN`**.
 
 ---
@@ -374,11 +388,12 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 |---|---|---|---|
 | GitHub Pages / Actions | Grátis (repositório público) | US$ 0 | — |
 | Supabase | Free | US$ 0 | 50 mil usuários ativos/mês, 500 MB de banco, 500 mil chamadas de Edge Function/mês; projeto pausa após 7 dias sem uso |
-| Apify | Starter | Assinatura mensal (o valor vira crédito do mês) | ~US$ 0,04 por coleta. O crédito **não acumula**: o que sobra vence no fim do mês e a assinatura é cobrada de novo |
+| Apify | Starter | Assinatura mensal (o valor vira crédito do mês) | ~US$ 0,01 por coleta. O crédito **não acumula**: o que sobra vence no fim do mês e a assinatura é cobrada de novo |
 | Gmail do app | Grátis | US$ 0 | ~500 e-mails/dia |
 | Photon (OpenStreetMap) | Público | US$ 0 | Uso moderado (por isso o cache) |
+| IBGE (limites das cidades) | Público | US$ 0 | Uma consulta por cidade a cada 30 dias |
 
-> **Apify:** o limite de gasto padrão é igual ao crédito do plano. Mantido assim, quando o crédito acaba as coletas param até o mês virar, sem cobrança extra. Só há cobrança a mais se o limite for aumentado (console.apify.com → Billing → Limits). Para parar de pagar: cancelar a assinatura (volta ao plano grátis, US$ 5 de crédito/mês ≈ 125 coletas).
+> **Apify:** o limite de gasto padrão é igual ao crédito do plano. Mantido assim, quando o crédito acaba as coletas param até o mês virar, sem cobrança extra. Só há cobrança a mais se o limite for aumentado (console.apify.com → Billing → Limits). Para parar de pagar: cancelar a assinatura (volta ao plano grátis, US$ 5 de crédito/mês).
 
 > Atenção ao plano grátis do Supabase: se ninguém usar o app por 7 dias, o projeto é pausado e precisa ser reativado no painel.
 
@@ -429,6 +444,7 @@ Login com Google/Facebook: ainda não ativado (decisão: só e-mail por enquanto
 | 04/12/2026 | Fonte de dados avaliada: mantido o Waze via Apify enquanto o app for um piloto privado (ver seção 17). |
 | 04/12/2026 | Botão **📲 Instalar app** no menu da conta (service worker `site/sw.js`, sem cache). |
 | 08/12/2026 | Link de confirmação do e-mail agora abre a tela **“E-mail confirmado!”** com o botão *Ir para o login* (não entra mais sozinho no app). |
+| 09/12/2026 | Avisos do Waze só da cidade escolhida (limite oficial do IBGE) e área cobrindo a cidade inteira; avisos aparecem na hora, com número e bairro completados em segundo plano. |
 
 ---
 

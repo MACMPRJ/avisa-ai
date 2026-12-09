@@ -366,6 +366,8 @@ const API = `${SUPABASE_URL}/functions/v1/api`;
 const QTD_PROXIMAS = 20;
 const ESPERA_COLETA_MS = 4000;      // de quanto em quanto tempo confere se a coleta pedida terminou
 const LIMITE_COLETA_MS = 5 * 60000; // desiste de esperar depois disso
+const ESPERA_ENDERECOS_MS = 6000;   // os avisos chegam na hora; número e bairro chegam logo depois
+const MAX_ESPERA_ENDERECOS = 8;     // quantas vezes busca de novo os endereços que faltaram
 
 const ICONES = {
   "Trânsito": "🚗", "Acidentes": "💥", "Acidente": "💥", "Buraco na via": "🕳️", "Alagamento": "🌊",
@@ -575,13 +577,19 @@ async function carregarWaze(pedirColeta) {
   } else {
     esperaInicio = null;
     if (wazeInfo?.status === "coletando") wazeInfo = { ...wazeInfo, status: "falhou", erro: "A coleta está demorando. Toque em Atualizar daqui a pouco." };
-    if (wazeInfo?.nova) toast("Avisos do Waze atualizados");
+    if (wazeInfo?.nova) { toast("Avisos do Waze atualizados"); buscasEndereco = 0; }
+    // ainda faltam número/bairro de alguns avisos: busca de novo daqui a pouco (sem travar a tela)
+    const faltam = (wazeInfo?.itens || []).some(it => it.endereco_pendente);
+    if (faltam && wazeInfo?.status === "ok" && buscasEndereco < MAX_ESPERA_ENDERECOS) {
+      buscasEndereco++;
+      esperaColeta = setTimeout(() => carregarWaze(false), ESPERA_ENDERECOS_MS);
+    }
     const btn = $("atualizar");
     btn.disabled = false; btn.textContent = "🔄 Atualizar";
   }
   render();
 }
-let esperaInicio = null;
+let esperaInicio = null, buscasEndereco = 0;
 
 // ---------- Tipos de aviso (preferência do usuário, salva na conta) ----------
 const TIPOS = {
